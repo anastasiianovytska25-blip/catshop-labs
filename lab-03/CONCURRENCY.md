@@ -19,3 +19,4 @@ points to. The newer commit replaces it anyway.
 **Where it would not be safe:** on `main`, where a run publishes. A cancel in the middle of a push
 or a promote would leave things half done, so there `cancel-in-progress` is false: the running
 publish always finishes, and a newer run waits for it (only the newest waiting run is kept).
+

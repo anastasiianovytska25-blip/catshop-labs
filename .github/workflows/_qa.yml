@@ -1,0 +1,75 @@
+name: qa
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: the image to test, pinned by its digest (name@sha256:...)
+        type: string
+        required: true
+      path:
+        description: the lab folder that holds qa/
+        type: string
+        required: false
+        default: lab-03
+
+permissions:
+  contents: read
+
+jobs:
+  qa:
+    name: qa (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: no-partner
+            profile: ""
+          - name: partner
+            profile: partner
+    env:
+      QA_IMAGE: ${{ inputs.image }}
+      COMPOSE_PROFILES: ${{ matrix.profile }}
+      QA_PROFILE: ${{ matrix.profile }}
+      QA_BASE_URL: http://localhost:8080
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python and the suite's requirements
+        uses: ./.github/actions/python-deps
+        with:
+          path: ${{ inputs.path }}
+
+      - name: Pull the image by digest
+        run: docker pull "$QA_IMAGE"
+
+      - name: Stand the stack up
+        run: docker compose -f ${{ inputs.path }}/qa/compose.qa.yaml up -d --wait --wait-timeout 120
+
+      - name: Wait for the partner stub
+        if: matrix.profile == 'partner'
+        run: |
+          for i in $(seq 1 30); do
+            curl -sf "$QA_BASE_URL/price/MK-II" && exit 0
+            sleep 1
+          done
+          echo "the partner never answered" && exit 1
+
+      - name: Run the QA suite
+        run: python -m pytest ${{ inputs.path }}/qa -q --junitxml=qa-report-${{ matrix.name }}.xml
+
+      - name: The stack's logs, if something failed
+        if: failure()
+        run: docker compose -f ${{ inputs.path }}/qa/compose.qa.yaml logs
+
+      - name: Tear the stack down
+        if: always()
+        run: docker compose -f ${{ inputs.path }}/qa/compose.qa.yaml down -v
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-report-${{ matrix.name }}
+          path: qa-report-${{ matrix.name }}.xml

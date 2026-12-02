@@ -1,0 +1,1 @@
+ghcr.io/anastasiianovytska25-blip/catshop@sha256:6f46ab32b28bb1f2193f30836da8f43ae41b08021bea8d44582cce8cb8e12370

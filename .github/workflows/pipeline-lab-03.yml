@@ -27,3 +27,29 @@ jobs:
       path: lab-03
       image: ghcr.io/${{ github.repository_owner }}/catshop
       python-version: "3.12"
+
+  qa:
+    needs: build
+    uses: ./.github/workflows/_qa.yml
+    permissions:
+      contents: read
+    with:
+      image: ${{ needs.build.outputs.image }}
+      path: lab-03
+
+  promote:
+    needs: [build, qa]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Write published.txt
+        run: echo "${{ needs.build.outputs.image }}" > published.txt
+
+      - name: The line for lab-03/published.txt
+        run: |
+          cat published.txt
+          echo "Passed QA: \`$(cat published.txt)\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: published
+          path: published.txt

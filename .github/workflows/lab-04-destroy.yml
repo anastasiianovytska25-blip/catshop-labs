@@ -1,0 +1,22 @@
+# Lab 4, section 2: prove that `terraform destroy` leaves nothing behind.
+# Run by hand: Actions -> "lab 4 destroy" -> Run workflow (branch main).
+# To bring the stack back afterwards: Actions -> "lab 4" -> Run workflow.
+name: lab 4 destroy
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # the run's token is traded for the one-hour server certificate
+
+jobs:
+  destroy:
+    uses: kse-ci-cd-basics-course/catshop-grader/.github/workflows/lab-04-deploy.yml@v1
+    with:
+      hcp_org: ${{ vars.TF_CLOUD_ORGANIZATION }}
+      mode: plan     # plan only, never apply
+      probe: false   # nothing to check before tearing down
+      destroy: true  # last step: terraform destroy -auto-approve
+    secrets:
+      TF_API_TOKEN: ${{ secrets.TF_API_TOKEN }}

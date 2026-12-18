@@ -1,0 +1,74 @@
+name: tf-root
+description: >-
+  Run ONE Terraform root against its own remote state: init with the address the
+  catshop-state step worked out, then plan (pull request) or apply plus a second
+  plan that must be empty (main). Steps, not a job, so the calling job keeps its
+  `environment:` and with it that environment's secrets.
+
+inputs:
+  dir:
+    description: "The Terraform root, e.g. lab-05/envs/prod"
+    required: true
+  address:
+    description: "State address, from catshop-state"
+    required: true
+  lock_address:
+    description: "Lock address, from catshop-state. Without it nothing is locked, silently"
+    required: true
+  apply:
+    description: "'true' = apply and prove a second plan is empty; anything else = plan only"
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: "1.9.8"
+        terraform_wrapper: false
+
+    - name: terraform init (${{ inputs.dir }})
+      shell: bash
+      working-directory: ${{ inputs.dir }}
+      env:
+        TF_IN_AUTOMATION: "1"
+      run: |
+        terraform init -no-color -input=false -reconfigure \
+          -backend-config="address=${{ inputs.address }}" \
+          -backend-config="lock_address=${{ inputs.lock_address }}" \
+          -backend-config="unlock_address=${{ inputs.lock_address }}"
+
+    - name: terraform plan (${{ inputs.dir }})
+      shell: bash
+      working-directory: ${{ inputs.dir }}
+      env:
+        TF_IN_AUTOMATION: "1"
+      run: terraform plan -no-color -input=false -lock-timeout=120s -out=tfplan
+
+    - name: terraform apply (${{ inputs.dir }})
+      if: inputs.apply == 'true'
+      shell: bash
+      working-directory: ${{ inputs.dir }}
+      env:
+        TF_IN_AUTOMATION: "1"
+      run: terraform apply -no-color -input=false -lock-timeout=120s tfplan
+
+    - name: second plan is empty (${{ inputs.dir }})
+      if: inputs.apply == 'true'
+      shell: bash
+      working-directory: ${{ inputs.dir }}
+      env:
+        TF_IN_AUTOMATION: "1"
+      run: |
+        set +e
+        terraform plan -no-color -input=false -lock-timeout=120s -detailed-exitcode > second.plan 2>&1
+        rc=$?
+        set -e
+        tail -n 5 second.plan
+        case "$rc" in
+          0) echo "second plan is empty" ;;
+          2) grep -E 'will be|must be|forces replacement' second.plan | head -20
+             echo "::error title=Not convergent::a second plan in ${{ inputs.dir }} still wants changes"; exit 1 ;;
+          *) cat second.plan; echo "::error::second plan failed"; exit 1 ;;
+        esac

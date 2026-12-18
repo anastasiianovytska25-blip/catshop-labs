@@ -1,0 +1,207 @@
+name: lab 5
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "lab-05/**"
+      - "!lab-05/**/*.md"
+      - ".github/workflows/lab-05.yml"
+      - ".github/actions/tf-root/**"
+      - ".github/actions/probe-env/**"
+  pull_request:
+    paths:
+      - "lab-05/**"
+      - "!lab-05/**/*.md"
+      - ".github/workflows/lab-05.yml"
+      - ".github/actions/tf-root/**"
+      - ".github/actions/probe-env/**"
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: "Roll back: deploy this existing digest (sha256:...) and build nothing"
+        type: string
+        default: ""
+      clear_space:
+        description: "Remove every container in my space before the front door is applied (frees lab 4's port)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  deployments: write
+
+concurrency:
+  group: lab-05
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}/catshop
+
+jobs:
+  build:
+    name: build (once)
+    if: ${{ !inputs.digest }}
+    runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: name
+        run: echo "image=${IMAGE,,}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: lab-05/app
+          push: true
+          tags: ${{ steps.name.outputs.image }}:${{ github.sha }}
+          build-args: GIT_SHA=${{ github.sha }}
+          provenance: false
+          cache-from: type=gha,scope=lab-05
+          cache-to: type=gha,mode=max,scope=lab-05
+
+  resolve:
+    name: resolve (one digest)
+    needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.pin.outputs.image }}
+      digest: ${{ steps.pin.outputs.digest }}
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: pin
+        env:
+          BUILT: ${{ needs.build.outputs.digest }}
+          ROLLBACK: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          image="${IMAGE,,}"
+          digest="${ROLLBACK:-$BUILT}"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::'$digest' is not a sha256 digest"; exit 1; }
+          docker buildx imagetools inspect "$image@$digest"
+          echo "image=$image@$digest" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest"       >> "$GITHUB_OUTPUT"
+          echo "### Promoting \`$image@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+  edge:
+    name: edge (front door)
+    needs: resolve
+    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - id: cert
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-cert@v1
+        with: { signer: https://grizik.tech }
+      - id: state
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-state@v1
+        with:
+          login: ${{ steps.cert.outputs.login }}
+          state_name: lab-05-edge
+      - name: what is running in my space
+        run: docker ps -a --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+      - name: clear my space (only when asked, by hand)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.clear_space }}
+        run: |
+          ids=$(docker ps -aq)
+          if [ -n "$ids" ]; then docker rm -f $ids; else echo "space already empty"; fi
+      - uses: ./.github/actions/tf-root
+        with:
+          dir: lab-05/edge
+          address: ${{ steps.state.outputs.address }}
+          lock_address: ${{ steps.state.outputs.lock_address }}
+          apply: ${{ github.event_name != 'pull_request' }}
+
+  integration:
+    name: integration
+    needs: [resolve, edge]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.edge.result == 'success' }}
+    runs-on: ubuntu-24.04
+    environment:
+      name: integration
+      url: https://grizik.tech/${{ github.repository_owner }}/integration/
+    env:
+      TF_VAR_image: ${{ needs.resolve.outputs.image }}
+      TF_VAR_db_password: ${{ secrets.DB_PASSWORD }}
+      TF_VAR_app_secret: ${{ secrets.APP_SECRET }}
+      TF_VAR_cat_greeting: ${{ vars.CAT_GREETING }}
+      TF_VAR_registry_user: ${{ github.actor }}
+      TF_VAR_registry_token: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: cert
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-cert@v1
+        with: { signer: https://grizik.tech }
+      - id: state
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-state@v1
+        with:
+          login: ${{ steps.cert.outputs.login }}
+          state_name: lab-05-integration
+      - uses: ./.github/actions/tf-root
+        with:
+          dir: lab-05/envs/integration
+          address: ${{ steps.state.outputs.address }}
+          lock_address: ${{ steps.state.outputs.lock_address }}
+          apply: ${{ github.event_name != 'pull_request' }}
+      - name: integration answers, with the resolved digest
+        if: github.event_name != 'pull_request'
+        uses: ./.github/actions/probe-env
+        with:
+          url: https://grizik.tech/${{ steps.cert.outputs.login }}/integration
+          digest: ${{ needs.resolve.outputs.digest }}
+      - name: what /prod/health answers before prod is applied in this run
+        if: github.event_name != 'pull_request'
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -m 10 "https://grizik.tech/${{ steps.cert.outputs.login }}/prod/health")
+          echo "/prod/health answered $code"
+          echo "- /prod/health before prod's job: \`$code\`" >> "$GITHUB_STEP_SUMMARY"
+
+  prod:
+    name: prod
+    needs: [resolve, integration]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.integration.result == 'success' }}
+    runs-on: ubuntu-24.04
+    environment:
+      name: prod
+      url: https://grizik.tech/${{ github.repository_owner }}/prod/
+    env:
+      TF_VAR_image: ${{ needs.resolve.outputs.image }}
+      TF_VAR_db_password: ${{ secrets.DB_PASSWORD }}
+      TF_VAR_app_secret: ${{ secrets.APP_SECRET }}
+      TF_VAR_cat_greeting: ${{ vars.CAT_GREETING }}
+      TF_VAR_registry_user: ${{ github.actor }}
+      TF_VAR_registry_token: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: cert
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-cert@v1
+        with: { signer: https://grizik.tech }
+      - id: state
+        uses: kse-ci-cd-basics-course/catshop-grader/catshop-state@v1
+        with:
+          login: ${{ steps.cert.outputs.login }}
+          state_name: lab-05-prod
+      - uses: ./.github/actions/tf-root
+        with:
+          dir: lab-05/envs/prod
+          address: ${{ steps.state.outputs.address }}
+          lock_address: ${{ steps.state.outputs.lock_address }}
+          apply: "true"
+      - name: prod answers, with the same digest integration ran
+        uses: ./.github/actions/probe-env
+        with:
+          url: https://grizik.tech/${{ steps.cert.outputs.login }}/prod
+          digest: ${{ needs.resolve.outputs.digest }}

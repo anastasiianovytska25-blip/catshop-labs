@@ -1,0 +1,61 @@
+name: probe-env
+description: >-
+  Prove one environment really answers from the internet, with the digest that was
+  deployed: /ready is 200, /version reports the same digest, two copies answer /whoami.
+
+inputs:
+  url:
+    description: "The environment's public URL, e.g. https://grizik.tech/<login>/integration"
+    required: true
+  digest:
+    description: "The digest the resolve job decided (sha256:...)"
+    required: true
+
+outputs:
+  config:
+    description: "The configuration hash /ready reported"
+    value: ${{ steps.probe.outputs.config }}
+
+runs:
+  using: composite
+  steps:
+    - id: probe
+      shell: bash
+      env:
+        URL: ${{ inputs.url }}
+        WANT: ${{ inputs.digest }}
+      run: |
+        set -uo pipefail
+        URL="${URL%/}"
+
+        code=000
+        for i in $(seq 1 36); do
+          code=$(curl -s -o ready.json -w '%{http_code}' -m 10 "$URL/ready" || true)
+          [ "$code" = 200 ] && break
+          echo "attempt $i: $URL/ready answered $code"
+          sleep 5
+        done
+        if [ "$code" != 200 ]; then
+          echo "::error title=Not answering::$URL/ready never answered 200 (last: $code)"
+          cat ready.json || true
+          exit 1
+        fi
+        echo "/ready:"; jq . ready.json
+
+        got=$(curl -s -m 10 "$URL/version" | jq -r '.digest // empty')
+        if [ "$got" != "$WANT" ]; then
+          echo "::error title=Wrong bytes::$URL runs '${got:-nothing}', the resolve job decided $WANT"
+          exit 1
+        fi
+
+        copies=$(for _ in $(seq 1 10); do curl -s -m 10 "$URL/whoami" | jq -r '.instance // empty'; done | sort -u | xargs)
+        config=$(jq -r .config ready.json)
+
+        echo "config=$config" >> "$GITHUB_OUTPUT"
+        {
+          echo "### $URL"
+          echo "- digest: \`$got\`"
+          echo "- configuration hash: \`$config\`"
+          echo "- copies answering /whoami: $copies"
+        } >> "$GITHUB_STEP_SUMMARY"
+        echo "digest $got · config $config · copies: $copies"

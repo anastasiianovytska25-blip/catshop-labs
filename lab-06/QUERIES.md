@@ -23,10 +23,10 @@ histogram_quantile(0.95, sum by (le, env) (rate(app_request_seconds_bucket{stude
 (answer after the deploy)
 ```
 
-## 3. My own question: which environment shows more cats per request?
+## 3. My own question: which environment gets more traffic, and on which routes?
 
 ```promql
-sum by (env) (rate(app_requests_total{student="anastasiianovytska25-blip", route="/cats"}[5m]))
+sum by (env, route) (rate(app_requests_total{student="anastasiianovytska25-blip"}[5m]))
 ```
 
 ```

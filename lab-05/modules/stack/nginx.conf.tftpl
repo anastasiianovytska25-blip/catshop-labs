@@ -8,6 +8,19 @@ upstream app {
 
 server {
     listen 80;
+    resolver 127.0.0.11 valid=5s ipv6=off;
+
+%{ for i, name in app_names ~}
+    location = /metrics/${i} {
+        set $copy ${name};
+        proxy_pass http://$copy:8080/metrics;
+    }
+%{ endfor ~}
+
+    location = /metrics {
+        default_type text/plain;
+        return 404 "scrape one copy: /metrics/<n>\n";
+    }
 
     location / {
         proxy_pass http://app;

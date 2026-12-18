@@ -59,3 +59,27 @@ runs:
           echo "- copies answering /whoami: $copies"
         } >> "$GITHUB_STEP_SUMMARY"
         echo "digest $got · config $config · copies: $copies"
+
+    - name: one request through the logs, and /metrics from the internet
+      shell: bash
+      env:
+        URL: ${{ inputs.url }}
+      run: |
+        set -uo pipefail
+        URL="${URL%/}"
+        env="${URL##*/}"
+        rid="probe-${GITHUB_RUN_ID}-${env}"
+        curl -s -o /dev/null -H "X-Request-ID: $rid" "$URL/visits"
+        sleep 2
+        lines=$(docker ps --format '{{.Names}}' | grep "^${env}-app-" | while read -r c; do docker logs --tail 400 "$c" 2>&1 | grep -F "$rid"; done || true)
+        m0=$(curl -s -o /dev/null -w '%{http_code}' -m 10 "$URL/metrics/0")
+        m=$(curl -s -o /dev/null -w '%{http_code}' -m 10 "$URL/metrics")
+        echo "$lines"
+        echo "/metrics/0 from the internet: $m0, /metrics: $m"
+        {
+          echo "#### $env: the log lines of one request, X-Request-ID $rid"
+          echo '```'
+          echo "${lines:-none}"
+          echo '```'
+          echo "- from the internet: \`/metrics/0\` answered \`$m0\`, \`/metrics\` answered \`$m\`"
+        } >> "$GITHUB_STEP_SUMMARY"
